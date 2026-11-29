@@ -28,7 +28,6 @@ def eval_retrieval(
     g_ids_arr = np.asarray(g_ids)
 
     for i in range(n_q):
-        row = sims[i].copy()
         if cam_mode == "same" and q_cams is not None and g_cams is not None:
             mask = g_cams == q_cams[i]
         elif cam_mode == "cross" and q_cams is not None and g_cams is not None:
@@ -45,10 +44,11 @@ def eval_retrieval(
             pred_ids.append("")
             continue
 
-        row[~mask] = -1e9
-        order = np.argsort(-row)
-        ranked_ids = g_ids_arr[order]
-        ranked_sims = row[order]
+        valid_sims = sims[i][mask]
+        valid_ids = g_ids_arr[mask]
+        order = np.argsort(-valid_sims)
+        ranked_ids = valid_ids[order]
+        ranked_sims = valid_sims[order]
 
         pred_ids.append(str(ranked_ids[0]))
         r1[i] = float(ranked_ids[0] == q_ids[i])
@@ -57,7 +57,7 @@ def eval_retrieval(
         aps[i] = float((np.arange(1, len(rel) + 1) / (rel + 1)).mean())
 
         top1_sim[i] = float(ranked_sims[0])
-        other = ranked_sims[(ranked_ids != ranked_ids[0]) & (ranked_sims > -1e8)]
+        other = ranked_sims[ranked_ids != ranked_ids[0]]
         id_margin[i] = top1_sim[i] - (float(other[0]) if len(other) else 0.0)
 
     return {
@@ -66,10 +66,51 @@ def eval_retrieval(
         "r5": float(r5[valid].mean()) if valid.any() else 0.0,
         "mAP": float(aps[valid].mean()) if valid.any() else 0.0,
         "r1_arr": r1[valid],
+        "ap_arr": aps[valid],
         "top1_sim": top1_sim[valid],
         "id_margin": id_margin[valid],
         "valid_mask": valid,
         "pred_ids": np.array(pred_ids)[valid],
+    }
+
+
+def paired_retrieval_comparison(
+    res_a: dict,
+    res_b: dict,
+    n_boot: int = 1000,
+    seed: int = 42,
+) -> dict:
+    """Compare two retrieval runs on the exact intersection of valid queries."""
+    paired = res_a["valid_mask"] & res_b["valid_mask"]
+    if not np.any(paired):
+        return {
+            "n_paired": 0,
+            "a_r1": 0.0,
+            "a_r1_ci": [0.0, 0.0],
+            "a_mAP": 0.0,
+            "b_r1": 0.0,
+            "b_r1_ci": [0.0, 0.0],
+            "b_mAP": 0.0,
+            "drop_r1": 0.0,
+            "drop_r1_ci": [0.0, 0.0],
+        }
+    idx_a = paired[res_a["valid_mask"]]
+    idx_b = paired[res_b["valid_mask"]]
+    a_r1 = res_a["r1_arr"][idx_a]
+    b_r1 = res_b["r1_arr"][idx_b]
+    a_ap = res_a["ap_arr"][idx_a]
+    b_ap = res_b["ap_arr"][idx_b]
+    diff = a_r1 - b_r1
+    return {
+        "n_paired": int(paired.sum()),
+        "a_r1": round(float(a_r1.mean()), 4),
+        "a_r1_ci": bootstrap_ci(a_r1, n_boot=n_boot, seed=seed),
+        "a_mAP": round(float(a_ap.mean()), 4),
+        "b_r1": round(float(b_r1.mean()), 4),
+        "b_r1_ci": bootstrap_ci(b_r1, n_boot=n_boot, seed=seed),
+        "b_mAP": round(float(b_ap.mean()), 4),
+        "drop_r1": round(float(diff.mean()), 4),
+        "drop_r1_ci": bootstrap_ci(diff, n_boot=n_boot, seed=seed),
     }
 
 
